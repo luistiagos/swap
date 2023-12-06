@@ -52,7 +52,7 @@ def swap_face(source_file, target_file):
     return os.path.join(os.getcwd(), output_path)
 
 app = gr.Interface(
-    fn=swap_face, inputs=[gr.Image(), gr.Video()], outputs=[gr.Video()], description="This model is running on CPU an might be slow. To run in gpu, contact the space owner."
+    fn=swap_face, inputs=[gr.Image(), gr.Video()], outputs=[gr.Video()], description="This model is running on CPU an might be slow. To run in gpu, contact the space owner. To suport the space owner please: https://donate.stripe.com/3csg0D0tadXU4mYcMM"
 )
 
 app.launch()
