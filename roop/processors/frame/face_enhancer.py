@@ -1,4 +1,5 @@
-from typing import Any, List, Callable
+from typing import Any, List, Callable, Optional
+from queue import Queue
 import cv2
 import threading
 import gfpgan
@@ -10,21 +11,69 @@ from roop.face_analyser import get_one_face
 from roop.typing import Frame, Face
 from roop.utilities import conditional_download, resolve_relative_path, is_image, is_video
 
-FACE_ENHANCER = None
-THREAD_SEMAPHORE = threading.Semaphore()
+# GFPGANer guarda estado por chamada (face_helper), entao uma instancia so atende uma thread por vez.
+# Em vez de serializar tudo num semaforo, mantemos um pool: cada thread pega uma instancia livre.
+FACE_ENHANCER_POOL: Optional[Queue] = None
+FACE_ENHANCER_POOL_UPSCALE: Optional[int] = None
 THREAD_LOCK = threading.Lock()
 NAME = 'ROOP.FACE-ENHANCER'
+# Teto de instancias na GPU: cada uma ocupa ~1 GB de VRAM com ativacoes.
+MAX_GPU_INSTANCES = 4
 
 
-def get_face_enhancer() -> Any:
-    global FACE_ENHANCER
+def get_pool_size() -> int:
+    if 'CUDAExecutionProvider' in roop.globals.execution_providers:
+        return max(1, min(roop.globals.execution_threads or 1, MAX_GPU_INSTANCES, get_vram_instance_limit()))
+    # Em CPU o torch ja paraleliza internamente; varias instancias so disputariam os nucleos.
+    return 1
+
+
+def get_vram_instance_limit() -> int:
+    # Reserva ~3 GB para insightface/inswapper/CUDA e ~1,5 GB por instancia do GFPGAN.
+    # 24 GB (4090) => 4 instancias; 4 GB (GTX 1650) => 1.
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return 1
+        total_gb = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
+        return max(1, int((total_gb - 3) // 1.5))
+    except Exception:
+        return 1
+
+
+def get_upscale() -> int:
+    return max(1, int(roop.globals.upscale or 1))
+
+
+def create_face_enhancer() -> Any:
+    model_path = resolve_relative_path('../models/GFPGANv1.4.pth')
+    # Padrao upscale=1: quadro na resolucao original. Com upscale>1 (sem bg_upsampler) o GFPGAN amplia o
+    # quadro inteiro com Lanczos e cola o rosto restaurado na resolucao ampliada; quadros sem rosto sao
+    # ampliados igual em process_frame, senao os quadros sairiam de tamanhos diferentes.
+    # todo: set models path https://github.com/TencentARC/GFPGAN/issues/399
+    return gfpgan.GFPGANer(model_path=model_path, upscale=get_upscale()) # type: ignore[attr-defined]
+
+
+def get_face_enhancer_pool() -> Queue:
+    global FACE_ENHANCER_POOL, FACE_ENHANCER_POOL_UPSCALE
 
     with THREAD_LOCK:
-        if FACE_ENHANCER is None:
-            model_path = resolve_relative_path('../models/GFPGANv1.4.pth')
-            # todo: set models path https://github.com/TencentARC/GFPGAN/issues/399
-            FACE_ENHANCER = gfpgan.GFPGANer(model_path=model_path, upscale=5) # type: ignore[attr-defined]
-    return FACE_ENHANCER
+        if FACE_ENHANCER_POOL is None or FACE_ENHANCER_POOL_UPSCALE != get_upscale():
+            pool: Queue = Queue()
+            for _ in range(get_pool_size()):
+                pool.put(create_face_enhancer())
+            FACE_ENHANCER_POOL = pool
+            FACE_ENHANCER_POOL_UPSCALE = get_upscale()
+    return FACE_ENHANCER_POOL
+
+
+def upscale_frame(temp_frame: Frame) -> Frame:
+    # Mesmo calculo e interpolacao do facexlib (paste_faces_to_input_image) => mesmo tamanho do quadro com rosto.
+    upscale = get_upscale()
+    if upscale <= 1:
+        return temp_frame
+    height, width = temp_frame.shape[:2]
+    return cv2.resize(temp_frame, (int(width * upscale), int(height * upscale)), interpolation=cv2.INTER_LANCZOS4)
 
 
 def pre_check() -> bool:
@@ -41,25 +90,28 @@ def pre_start() -> bool:
 
 
 def post_process() -> None:
-    global FACE_ENHANCER
-
-    FACE_ENHANCER = None
+    # Modelos ficam carregados: num servidor/worker, o proximo pedido nao paga a carga de novo.
+    pass
 
 
 def enhance_face(temp_frame: Frame) -> Frame:
-    with THREAD_SEMAPHORE:
-        _, _, temp_frame = get_face_enhancer().enhance(
+    pool = get_face_enhancer_pool()
+    face_enhancer = pool.get()
+    try:
+        _, _, temp_frame = face_enhancer.enhance(
             temp_frame,
             paste_back=True
         )
+    finally:
+        pool.put(face_enhancer)
     return temp_frame
 
 
 def process_frame(source_face: Face, temp_frame: Frame) -> Frame:
     target_face = get_one_face(temp_frame)
     if target_face:
-        temp_frame = enhance_face(temp_frame)
-    return temp_frame
+        return enhance_face(temp_frame)
+    return upscale_frame(temp_frame)
 
 
 def process_frames(source_path: str, temp_frame_paths: List[str], update: Callable[[], None]) -> None:

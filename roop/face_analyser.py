@@ -14,7 +14,13 @@ def get_face_analyser() -> Any:
 
     with THREAD_LOCK:
         if FACE_ANALYSER is None:
-            FACE_ANALYSER = insightface.app.FaceAnalysis(name='buffalo_l', providers=roop.globals.execution_providers)
+            # Os landmarks 2d_106/3d_68 do buffalo_l nao sao usados (a troca usa kps da deteccao,
+            # embedding do recognition e gender do genderage) e rodavam em todo rosto de todo quadro.
+            FACE_ANALYSER = insightface.app.FaceAnalysis(
+                name='buffalo_l',
+                providers=roop.globals.execution_providers,
+                allowed_modules=['detection', 'recognition', 'genderage'],
+            )
             FACE_ANALYSER.prepare(ctx_id=0, det_size=(640, 640))
     return FACE_ANALYSER
 

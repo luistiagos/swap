@@ -15,3 +15,7 @@ execution_providers: List[str] = []
 execution_threads = None
 headless = None
 log_level = 'error'
+similar_gender = None
+# Fator de ampliacao do face_enhancer (GFPGAN). 1 = resolucao original.
+upscale = 1
+

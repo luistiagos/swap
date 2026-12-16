@@ -44,7 +44,8 @@ def detect_fps(target_path: str) -> float:
 
 def extract_frames(target_path: str) -> None:
     temp_directory_path = get_temp_directory_path(target_path)
-    run_ffmpeg(['-i', target_path, '-pix_fmt', 'rgb24', os.path.join(temp_directory_path, '%04d.png')])
+    # PNG e sem perda em qualquer nivel; o nivel 1 so troca tamanho em disco por velocidade.
+    run_ffmpeg(['-i', target_path, '-pix_fmt', 'rgb24', '-compression_level', '1', os.path.join(temp_directory_path, '%04d.png')])
 
 
 def create_video(target_path: str, fps: float = 30.0) -> None:
@@ -80,8 +81,13 @@ def normalize_output_path(source_path: str, target_path: str, output_path: str) 
     if source_path and target_path:
         source_name, _ = os.path.splitext(os.path.basename(source_path))
         target_name, target_extension = os.path.splitext(os.path.basename(target_path))
-        if os.path.isdir(output_path):
-            return os.path.join(output_path, source_name + '-' + target_name + target_extension)
+        if output_path:
+            if os.path.isdir(output_path):
+                return os.path.join(output_path, source_name + '-' + target_name + target_extension)
+            return output_path
+        else:
+            target_dir = os.path.dirname(os.path.abspath(target_path))
+            return os.path.join(target_dir, source_name + '-' + target_name + target_extension)
     return output_path
 
 

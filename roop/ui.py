@@ -225,6 +225,11 @@ def update_preview(frame_number: int = 0) -> None:
                 get_one_face(cv2.imread(roop.globals.source_path)),
                 temp_frame
             )
+        # Filtro NSFW tambem no quadro gerado: a previa so mostra o que passar.
+        if predict_frame(temp_frame):
+            preview_label.configure(image=None)
+            update_status('Previa recusada pelo filtro NSFW.')
+            return
         image = Image.fromarray(cv2.cvtColor(temp_frame, cv2.COLOR_BGR2RGB))
         image = ImageOps.contain(image, (PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT), Image.LANCZOS)
         image = ctk.CTkImage(image, size=image.size)

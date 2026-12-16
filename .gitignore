@@ -1,4 +1,61 @@
-.idea
-models
-temp
+# Git
+.git
+.gitignore
+
+# Python
 __pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+venv
+env
+*.egg-info
+
+# Virtual environments
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project specific
+models/
+outputs_testes/
+flagged/
+input.png
+*.log
+
+# Large files
+*.pth
+*.onnx
+*.npy
+
+# Test files
+*_test.py
+test_*.py
+app_testes.py
+swap_face_batch.py
+swap_face_single.py
+
+# Documentation
+docs/
+README.md
+
+# Config
+.flake8
+mypy.ini
+.gitattributes
+
+# Docker
+.dockerignore
+Dockerfile
+deploy.ps1
+VAST_AI_DEPLOY.md

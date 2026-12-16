@@ -45,9 +45,8 @@ def pre_start() -> bool:
 
 
 def post_process() -> None:
-    global FACE_SWAPPER
-
-    FACE_SWAPPER = None
+    # Modelo fica carregado: num servidor/worker, o proximo pedido nao paga a carga de novo.
+    pass
 
 
 def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
@@ -59,11 +58,19 @@ def process_frame(source_face: Face, temp_frame: Frame) -> Frame:
         many_faces = get_many_faces(temp_frame)
         if many_faces:
             for target_face in many_faces:
-                temp_frame = swap_face(source_face, target_face, temp_frame)
+                if roop.globals.similar_gender:
+                    if hasattr(source_face, 'gender') and hasattr(target_face, 'gender') and source_face.gender == target_face.gender:
+                        temp_frame = swap_face(source_face, target_face, temp_frame)
+                else:
+                    temp_frame = swap_face(source_face, target_face, temp_frame)
     else:
         target_face = get_one_face(temp_frame)
         if target_face:
-            temp_frame = swap_face(source_face, target_face, temp_frame)
+            if roop.globals.similar_gender:
+                if hasattr(source_face, 'gender') and hasattr(target_face, 'gender') and source_face.gender == target_face.gender:
+                    temp_frame = swap_face(source_face, target_face, temp_frame)
+            else:
+                temp_frame = swap_face(source_face, target_face, temp_frame)
     return temp_frame
 
 

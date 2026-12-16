@@ -1,4 +1,4 @@
-# -* coding:UTF-8 -*
+# -* coding:UTF-8 -*-
 # !/usr/bin/env python
 import numpy as np
 import roop.globals
@@ -9,16 +9,25 @@ from roop.core import (
     suggest_execution_threads,
 )
 from roop.processors.frame.core import get_frame_processors_modules
+from roop.predicter import NSFWContentError
 from roop.utilities import normalize_output_path
 from PIL import Image
 import gradio as gr
 import os
 
-def swap_face(source_file, target_file):
-    source_image = Image.fromarray(source_file)
-    source_path = "input.jpg"
-    source_image.save(source_path, format="JPEG", quality=95)
+# Model directory (can be overridden by env var)
+MODEL_DIR = os.environ.get("MODEL_DIR", "/app/models")
 
+def swap_face(source_file, target_file):
+    if source_file is None:
+        raise gr.Error("Por favor, selecione uma imagem de origem (Source Image).")
+    if target_file is None:
+        raise gr.Error("Por favor, selecione um vídeo de destino (Target Video).")
+
+    source_image = Image.fromarray(source_file)
+    # PNG: sem perda na foto de origem (o JPEG recomprimia o rosto antes de extrair o embedding).
+    source_path = "input.png"
+    source_image.save(source_path, format="PNG")
     
     output_path = "output.mp4"
 
@@ -37,22 +46,56 @@ def swap_face(source_file, target_file):
     roop.globals.keep_frames = False
     roop.globals.many_faces = False
     roop.globals.video_encoder = "libx264"
-    roop.globals.video_quality = 50
+    # CRF 18 (mesmo padrao do CLI): visualmente sem perda. O 50 anterior era quase o pior do x264.
+    roop.globals.video_quality = int(os.environ.get("VIDEO_QUALITY", "18"))
     roop.globals.max_memory = suggest_max_memory()
-    roop.globals.execution_providers = decode_execution_providers(["cpu"])
+    roop.globals.execution_providers = suggest_app_execution_providers()
     roop.globals.execution_threads = suggest_execution_threads()
+    # Set model paths
+    roop.globals.upscale = int(os.environ.get("UPSCALE_FACTOR", "1"))
     for frame_processor in get_frame_processors_modules(
         roop.globals.frame_processors
     ):
         if not frame_processor.pre_check():
-            return
+            raise gr.Error(f"Falha ao preparar {frame_processor.NAME} (modelo nao baixado?).")
 
-    start()
+    if os.path.exists(roop.globals.output_path):
+        os.remove(roop.globals.output_path)
+    try:
+        start()
+    except NSFWContentError as exception:
+        raise gr.Error(str(exception))
 
-    return os.path.join(os.getcwd(), output_path)
+    # run_ffmpeg engole erros: sem esta checagem o app devolvia um caminho inexistente.
+    if not os.path.isfile(roop.globals.output_path):
+        raise gr.Error("O processamento terminou sem gerar o video de saida.")
+    return os.path.abspath(roop.globals.output_path)
+
+
+def suggest_app_execution_providers():
+    # Usa a GPU quando o onnxruntime-gpu enxerga CUDA; senao cai para CPU.
+    providers = decode_execution_providers(["cuda"])
+    if providers:
+        return providers + decode_execution_providers(["cpu"])
+    return decode_execution_providers(["cpu"])
 
 app = gr.Interface(
-    fn=swap_face, inputs=[gr.Image(), gr.Video()], outputs=[gr.Video()], description=""
+    fn=swap_face, 
+    inputs=[gr.Image(), gr.Video()], 
+    outputs=[gr.Video()], 
+    title="Video Face Swap",
+    description="Faça swap de rosto em vídeos usando IA. Envie uma imagem de origem (rosto) e um vídeo de destino."
 )
 
-app.launch()
+if __name__ == "__main__":
+    import tempfile
+    app.launch(
+        server_name=os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0"),
+        server_port=int(os.environ.get("GRADIO_SERVER_PORT", "7860")),
+        allowed_paths=[
+            os.path.abspath(os.getcwd()),
+            os.path.abspath(tempfile.gettempdir()),
+            os.path.expanduser("~"),
+            MODEL_DIR,
+        ]
+    )

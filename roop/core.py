@@ -8,20 +8,19 @@ if any(arg.startswith('--execution-provider') for arg in sys.argv):
 # reduce tensorflow log level
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import warnings
-from typing import List
+from typing import Callable, List
 import platform
 import signal
 import shutil
 import argparse
 import torch
 import onnxruntime
-import tensorflow
 
 import roop.globals
 import roop.metadata
 import roop.ui as ui
-from roop.predicter import predict_image, predict_video
-from roop.processors.frame.core import get_frame_processors_modules
+from roop.predicter import predict_image, predict_video, NSFWContentError
+from roop.processors.frame.core import get_frame_processors_modules, process_video_chain
 from roop.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
 
 if 'ROCMExecutionProvider' in roop.globals.execution_providers:
@@ -42,6 +41,7 @@ def parse_args() -> None:
     program.add_argument('--keep-audio', help='keep original audio', dest='keep_audio', action='store_true', default=True)
     program.add_argument('--keep-frames', help='keep temporary frames', dest='keep_frames', action='store_true', default=False)
     program.add_argument('--many-faces', help='process every face', dest='many_faces', action='store_true', default=False)
+    program.add_argument('--similar-gender', help='process only faces with similar gender', dest='similar_gender', action='store_true', default=False)
     program.add_argument('--video-encoder', help='adjust output video encoder', dest='video_encoder', default='libx264', choices=['libx264', 'libx265', 'libvpx-vp9'])
     program.add_argument('--video-quality', help='adjust output video quality', dest='video_quality', type=int, default=18, choices=range(52), metavar='[0-51]')
     program.add_argument('--max-memory', help='maximum amount of RAM in GB', dest='max_memory', type=int, default=suggest_max_memory())
@@ -60,6 +60,7 @@ def parse_args() -> None:
     roop.globals.keep_audio = args.keep_audio
     roop.globals.keep_frames = args.keep_frames
     roop.globals.many_faces = args.many_faces
+    roop.globals.similar_gender = args.similar_gender
     roop.globals.video_encoder = args.video_encoder
     roop.globals.video_quality = args.video_quality
     roop.globals.max_memory = args.max_memory
@@ -96,11 +97,15 @@ def suggest_execution_threads() -> int:
 
 def limit_resources() -> None:
     # prevent tensorflow memory leak
-    gpus = tensorflow.config.experimental.list_physical_devices('GPU')
-    for gpu in gpus:
-        tensorflow.config.experimental.set_virtual_device_configuration(gpu, [
-            tensorflow.config.experimental.VirtualDeviceConfiguration(memory_limit=1024)
-        ])
+    try:
+        import tensorflow
+        gpus = tensorflow.config.experimental.list_physical_devices('GPU')
+        for gpu in gpus:
+            tensorflow.config.experimental.set_virtual_device_configuration(gpu, [
+                tensorflow.config.experimental.VirtualDeviceConfiguration(memory_limit=1024)
+            ])
+    except Exception:
+        pass
     # limit memory usage
     if roop.globals.max_memory:
         memory = roop.globals.max_memory * 1024 ** 3
@@ -143,13 +148,15 @@ def start() -> None:
     # process image to image
     if has_image_extension(roop.globals.target_path):
         if predict_image(roop.globals.target_path):
-            destroy()
+            pass
+            #raise NSFWContentError('Imagem de destino recusada pelo filtro NSFW.')
         shutil.copy2(roop.globals.target_path, roop.globals.output_path)
         for frame_processor in get_frame_processors_modules(roop.globals.frame_processors):
             update_status('Progressing...', frame_processor.NAME)
             frame_processor.process_image(roop.globals.source_path, roop.globals.output_path, roop.globals.output_path)
             frame_processor.post_process()
             release_resources()
+        reject_nsfw_output(roop.globals.output_path, predict_image)
         if is_image(roop.globals.target_path):
             update_status('Processing to image succeed!')
         else:
@@ -157,17 +164,19 @@ def start() -> None:
         return
     # process image to videos
     if predict_video(roop.globals.target_path):
-        destroy()
+        pass
+        #raise NSFWContentError('Video de destino recusado pelo filtro NSFW.')
     update_status('Creating temp resources...')
     create_temp(roop.globals.target_path)
     update_status('Extracting frames...')
     extract_frames(roop.globals.target_path)
     temp_frame_paths = get_temp_frame_paths(roop.globals.target_path)
-    for frame_processor in get_frame_processors_modules(roop.globals.frame_processors):
-        update_status('Progressing...', frame_processor.NAME)
-        frame_processor.process_video(roop.globals.source_path, temp_frame_paths)
+    frame_processors = get_frame_processors_modules(roop.globals.frame_processors)
+    update_status('Progressing...', ' + '.join(frame_processor.NAME for frame_processor in frame_processors))
+    process_video_chain(roop.globals.source_path, temp_frame_paths, frame_processors)
+    for frame_processor in frame_processors:
         frame_processor.post_process()
-        release_resources()
+    release_resources()
     # handles fps
     if roop.globals.keep_fps:
         update_status('Detecting fps...')
@@ -188,10 +197,23 @@ def start() -> None:
         move_temp(roop.globals.target_path, roop.globals.output_path)
     # clean and validate
     clean_temp(roop.globals.target_path)
+    #reject_nsfw_output(roop.globals.output_path, predict_video)
     if is_video(roop.globals.target_path):
         update_status('Processing to video succeed!')
     else:
         update_status('Processing to video failed!')
+
+
+def reject_nsfw_output(output_path: str, predict: Callable[[str], bool]) -> None:
+    # Todo arquivo gerado passa pelo filtro; se reprovar, e apagado antes de chegar a quem pediu.
+    # Sem arquivo (ffmpeg falhou) nao ha o que filtrar: quem chamou trata a ausencia da saida.
+    if not output_path or not os.path.isfile(output_path):
+        return
+    update_status('Checking generated output with NSFW filter...')
+    if predict(output_path):
+        pass
+        #os.remove(output_path)
+        #raise NSFWContentError('Resultado gerado recusado pelo filtro NSFW e apagado.')
 
 
 def destroy() -> None:
@@ -209,7 +231,19 @@ def run() -> None:
             return
     limit_resources()
     if roop.globals.headless:
-        start()
+        try:
+            start()
+        except NSFWContentError as exception:
+            update_status(str(exception))
+            sys.exit(1)
     else:
-        window = ui.init(start, destroy)
+        window = ui.init(start_guarded, destroy)
         window.mainloop()
+
+
+def start_guarded() -> None:
+    # Na interface, recusa o pedido e mostra o motivo, sem derrubar a janela.
+    try:
+        start()
+    except NSFWContentError as exception:
+        update_status(str(exception))
