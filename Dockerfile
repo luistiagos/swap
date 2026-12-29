@@ -33,6 +33,13 @@ WORKDIR /app
 
 RUN python3 -m pip install --upgrade "pip<24.2" "setuptools<70" wheel cython
 
+# Install PyTorch CUDA 11.8 and NumPy first so basicsr/insightface setup.py
+# find torch, numpy, and cython already present when --no-build-isolation is used.
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cu118 \
+    torch==2.0.1+cu118 \
+    torchvision==0.15.2+cu118 \
+    numpy==1.23.5
+
 COPY requirements-headless.txt /app/requirements-headless.txt
 
 # Pin Gradio 3.40.1 + NumPy 1.23.5 compatible transitive dependencies so pip
@@ -57,7 +64,7 @@ RUN printf '%s\n' \
     'websockets==11.0.3' \
     'typing-extensions==4.5.0' \
     > /tmp/constraints.txt && \
-    pip install --no-cache-dir -c /tmp/constraints.txt -r /app/requirements-headless.txt && \
+    pip install --no-cache-dir --no-build-isolation -c /tmp/constraints.txt -r /app/requirements-headless.txt && \
     rm -f /tmp/constraints.txt
 
 COPY . /app
