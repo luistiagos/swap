@@ -89,7 +89,7 @@ app = gr.Interface(
 
 if __name__ == "__main__":
     import tempfile
-    app.launch(
+    app.queue(concurrency_count=1).launch(
         server_name=os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0"),
         server_port=int(os.environ.get("GRADIO_SERVER_PORT", "7860")),
         allowed_paths=[

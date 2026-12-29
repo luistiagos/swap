@@ -55,7 +55,5 @@ mypy.ini
 .gitattributes
 
 # Docker
-.dockerignore
-Dockerfile
 deploy.ps1
 VAST_AI_DEPLOY.md
