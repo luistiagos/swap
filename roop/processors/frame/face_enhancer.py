@@ -14,11 +14,11 @@ from roop.utilities import conditional_download, resolve_relative_path, is_image
 # GFPGANer guarda estado por chamada (face_helper), entao uma instancia so atende uma thread por vez.
 # Em vez de serializar tudo num semaforo, mantemos um pool: cada thread pega uma instancia livre.
 FACE_ENHANCER_POOL: Optional[Queue] = None
-FACE_ENHANCER_POOL_UPSCALE: Optional[int] = None
+FACE_ENHANCER_POOL_KEY: Optional[Any] = None
 THREAD_LOCK = threading.Lock()
 NAME = 'ROOP.FACE-ENHANCER'
-# Teto de instancias na GPU: cada uma ocupa ~1 GB de VRAM com ativacoes.
-MAX_GPU_INSTANCES = 4
+# Teto conservador de instancias na GPU: cada instancia + RetinaFace ResNet50 + ativacoes consome ~2.5 GB.
+MAX_GPU_INSTANCES = 2
 
 
 def get_pool_size() -> int:
@@ -29,14 +29,16 @@ def get_pool_size() -> int:
 
 
 def get_vram_instance_limit() -> int:
-    # Reserva ~3 GB para insightface/inswapper/CUDA e ~1,5 GB por instancia do GFPGAN.
-    # 24 GB (4090) => 4 instancias; 4 GB (GTX 1650) => 1.
+    # Reserva ~4 GB para insightface/inswapper/CUDA e ~2.5 GB por instancia do GFPGAN.
     try:
         import torch
         if not torch.cuda.is_available():
             return 1
-        total_gb = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
-        return max(1, int((total_gb - 3) // 1.5))
+        free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+        total_gb = total_bytes / 1024 ** 3
+        free_gb = free_bytes / 1024 ** 3
+        usable_gb = total_gb if FACE_ENHANCER_POOL is not None else min(total_gb, free_gb + 0.5)
+        return max(1, int((usable_gb - 4.0) // 2.5))
     except Exception:
         return 1
 
@@ -45,25 +47,37 @@ def get_upscale() -> int:
     return max(1, int(roop.globals.upscale or 1))
 
 
+def get_enhancer_device() -> str:
+    if 'CUDAExecutionProvider' in roop.globals.execution_providers:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return 'cuda'
+        except Exception:
+            pass
+    return 'cpu'
+
+
 def create_face_enhancer() -> Any:
     model_path = resolve_relative_path('../models/GFPGANv1.4.pth')
     # Padrao upscale=1: quadro na resolucao original. Com upscale>1 (sem bg_upsampler) o GFPGAN amplia o
     # quadro inteiro com Lanczos e cola o rosto restaurado na resolucao ampliada; quadros sem rosto sao
     # ampliados igual em process_frame, senao os quadros sairiam de tamanhos diferentes.
     # todo: set models path https://github.com/TencentARC/GFPGAN/issues/399
-    return gfpgan.GFPGANer(model_path=model_path, upscale=get_upscale()) # type: ignore[attr-defined]
+    return gfpgan.GFPGANer(model_path=model_path, upscale=get_upscale(), device=get_enhancer_device()) # type: ignore[attr-defined]
 
 
 def get_face_enhancer_pool() -> Queue:
-    global FACE_ENHANCER_POOL, FACE_ENHANCER_POOL_UPSCALE
+    global FACE_ENHANCER_POOL, FACE_ENHANCER_POOL_KEY
 
+    key = (get_upscale(), get_enhancer_device())
     with THREAD_LOCK:
-        if FACE_ENHANCER_POOL is None or FACE_ENHANCER_POOL_UPSCALE != get_upscale():
+        if FACE_ENHANCER_POOL is None or FACE_ENHANCER_POOL_KEY != key:
             pool: Queue = Queue()
             for _ in range(get_pool_size()):
                 pool.put(create_face_enhancer())
             FACE_ENHANCER_POOL = pool
-            FACE_ENHANCER_POOL_UPSCALE = get_upscale()
+            FACE_ENHANCER_POOL_KEY = key
     return FACE_ENHANCER_POOL
 
 

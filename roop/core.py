@@ -46,7 +46,7 @@ def parse_args() -> None:
     program.add_argument('--video-quality', help='adjust output video quality', dest='video_quality', type=int, default=18, choices=range(52), metavar='[0-51]')
     program.add_argument('--max-memory', help='maximum amount of RAM in GB', dest='max_memory', type=int, default=suggest_max_memory())
     program.add_argument('--execution-provider', help='available execution provider (choices: cpu, ...)', dest='execution_provider', default=['cpu'], choices=suggest_execution_providers(), nargs='+')
-    program.add_argument('--execution-threads', help='number of execution threads', dest='execution_threads', type=int, default=suggest_execution_threads())
+    program.add_argument('--execution-threads', help='number of execution threads', dest='execution_threads', type=int, default=None)
     program.add_argument('-v', '--version', action='version', version=f'{roop.metadata.name} {roop.metadata.version}')
 
     args = program.parse_args()
@@ -65,7 +65,7 @@ def parse_args() -> None:
     roop.globals.video_quality = args.video_quality
     roop.globals.max_memory = args.max_memory
     roop.globals.execution_providers = decode_execution_providers(args.execution_provider)
-    roop.globals.execution_threads = args.execution_threads
+    roop.globals.execution_threads = args.execution_threads or suggest_execution_threads()
 
 
 def encode_execution_providers(execution_providers: List[str]) -> List[str]:
@@ -87,11 +87,28 @@ def suggest_execution_providers() -> List[str]:
     return encode_execution_providers(onnxruntime.get_available_providers())
 
 
+def suggest_cuda_execution_threads() -> int:
+    try:
+        if torch.cuda.is_available():
+            free_bytes, total_bytes = torch.cuda.mem_get_info(0)
+            total_gb = total_bytes / 1024 ** 3
+            free_gb = free_bytes / 1024 ** 3
+            # Cada thread CUDA no onnxruntime cria seu proprio PerThreadContext (cuBLAS/cuDNN)
+            # e o pool do GFPGAN ocupa ~2.5 GB por instancia; limitar a <=2 evita CUBLAS_STATUS_ALLOC_FAILED.
+            if total_gb >= 20 and free_gb >= 16:
+                return 2
+    except Exception:
+        pass
+    return 1
+
+
 def suggest_execution_threads() -> int:
     if 'DmlExecutionProvider' in roop.globals.execution_providers:
         return 1
     if 'ROCMExecutionProvider' in roop.globals.execution_providers:
         return 1
+    if 'CUDAExecutionProvider' in roop.globals.execution_providers:
+        return suggest_cuda_execution_threads()
     return 8
 
 

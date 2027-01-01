@@ -50,10 +50,15 @@ def get_queue_per_future(total_frames: int, execution_threads: int) -> int:
 
 
 def multi_process_frame(source_path: str, temp_frame_paths: List[str], process_frames: Callable[[str, List[str], Any], None], update: Callable[[], None]) -> None:
-    with ThreadPoolExecutor(max_workers=roop.globals.execution_threads) as executor:
+    execution_threads = max(1, roop.globals.execution_threads or 1)
+    if execution_threads == 1:
+        # Com 1 thread, evita abrir ThreadPoolExecutor para reutilizar o mesmo PerThreadContext/cuBLAS do onnxruntime.
+        process_frames(source_path, temp_frame_paths, update)
+        return
+    with ThreadPoolExecutor(max_workers=execution_threads) as executor:
         futures = []
         queue = create_queue(temp_frame_paths)
-        queue_per_future = get_queue_per_future(len(temp_frame_paths), roop.globals.execution_threads)
+        queue_per_future = get_queue_per_future(len(temp_frame_paths), execution_threads)
         while not queue.empty():
             future = executor.submit(process_frames, source_path, pick_queue(queue, queue_per_future), update)
             futures.append(future)

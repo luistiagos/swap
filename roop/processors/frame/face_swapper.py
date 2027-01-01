@@ -8,20 +8,28 @@ import roop.processors.frame.core
 from roop.core import update_status
 from roop.face_analyser import get_one_face, get_many_faces
 from roop.typing import Face, Frame
-from roop.utilities import conditional_download, resolve_relative_path, is_image, is_video
+from roop.utilities import conditional_download, resolve_relative_path, is_image, is_video, get_onnx_provider_options
 
 FACE_SWAPPER = None
+FACE_SWAPPER_PROVIDERS = None
 THREAD_LOCK = threading.Lock()
 NAME = 'ROOP.FACE-SWAPPER'
 
 
 def get_face_swapper() -> Any:
-    global FACE_SWAPPER
+    global FACE_SWAPPER, FACE_SWAPPER_PROVIDERS
 
+    providers = list(roop.globals.execution_providers)
+    key = tuple(providers)
     with THREAD_LOCK:
-        if FACE_SWAPPER is None:
+        if FACE_SWAPPER is None or FACE_SWAPPER_PROVIDERS != key:
             model_path = resolve_relative_path('../models/inswapper_128.onnx')
-            FACE_SWAPPER = insightface.model_zoo.get_model(model_path, providers=roop.globals.execution_providers)
+            FACE_SWAPPER = insightface.model_zoo.get_model(
+                model_path,
+                providers=providers,
+                provider_options=get_onnx_provider_options(providers),
+            )
+            FACE_SWAPPER_PROVIDERS = key
     return FACE_SWAPPER
 
 

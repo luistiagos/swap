@@ -7,7 +7,7 @@ import ssl
 import subprocess
 import urllib
 from pathlib import Path
-from typing import List, Any
+from typing import List, Any, Dict, Optional
 from tqdm import tqdm
 
 import roop.globals
@@ -145,3 +145,18 @@ def conditional_download(download_directory_path: str, urls: List[str]) -> None:
 
 def resolve_relative_path(path: str) -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), path))
+
+
+def get_onnx_provider_options(execution_providers: List[str]) -> Optional[List[Dict[str, Any]]]:
+    if not execution_providers:
+        return None
+    options: List[Dict[str, Any]] = []
+    for provider in execution_providers:
+        if provider == 'CUDAExecutionProvider':
+            options.append({
+                'arena_extend_strategy': 'kSameAsRequested',
+                'cudnn_conv_algo_search': 'HEURISTIC',
+            })
+        else:
+            options.append({})
+    return options

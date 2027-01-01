@@ -4,6 +4,7 @@ import numpy as np
 import roop.globals
 from roop.core import (
     start,
+    release_resources,
     decode_execution_providers,
     suggest_max_memory,
     suggest_execution_threads,
@@ -50,7 +51,8 @@ def swap_face(source_file, target_file):
     roop.globals.video_quality = int(os.environ.get("VIDEO_QUALITY", "18"))
     roop.globals.max_memory = suggest_max_memory()
     roop.globals.execution_providers = suggest_app_execution_providers()
-    roop.globals.execution_threads = suggest_execution_threads()
+    env_threads = os.environ.get("EXECUTION_THREADS")
+    roop.globals.execution_threads = max(1, int(env_threads)) if env_threads else suggest_execution_threads()
     # Set model paths
     roop.globals.upscale = int(os.environ.get("UPSCALE_FACTOR", "1"))
     for frame_processor in get_frame_processors_modules(
@@ -65,6 +67,8 @@ def swap_face(source_file, target_file):
         start()
     except NSFWContentError as exception:
         raise gr.Error(str(exception))
+    finally:
+        release_resources()
 
     # run_ffmpeg engole erros: sem esta checagem o app devolvia um caminho inexistente.
     if not os.path.isfile(roop.globals.output_path):
@@ -73,10 +77,12 @@ def swap_face(source_file, target_file):
 
 
 def suggest_app_execution_providers():
-    # Usa a GPU quando o onnxruntime-gpu enxerga CUDA; senao cai para CPU.
-    providers = decode_execution_providers(["cuda"])
+    # Respeita EXECUTION_PROVIDERS (ex.: "cuda,cpu" ou "cpu"); se nao houver GPU, cai para CPU.
+    raw = os.environ.get("EXECUTION_PROVIDERS", "cuda,cpu")
+    requested = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    providers = decode_execution_providers(requested) if requested else []
     if providers:
-        return providers + decode_execution_providers(["cpu"])
+        return providers
     return decode_execution_providers(["cpu"])
 
 app = gr.Interface(
